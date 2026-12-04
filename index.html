@@ -195,6 +195,19 @@ select.pnative{display:none}
 .row{display:flex;gap:.6rem;flex-wrap:wrap}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:.7rem}
+.thumb img{cursor:zoom-in}
+/* photo en plein écran (galerie), sans téléchargement */
+.photoview{position:fixed;inset:0;z-index:60;background:#000;display:flex;align-items:center;justify-content:center;touch-action:pinch-zoom}
+.photoview[hidden]{display:none}
+.photoview img{max-width:100%;max-height:100%;object-fit:contain}
+.photoview .vbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;gap:.8rem;
+  padding:calc(.6rem + env(safe-area-inset-top,0px)) calc(.8rem + env(safe-area-inset-right,0px)) .6rem calc(.8rem + env(safe-area-inset-left,0px));
+  background:linear-gradient(rgba(0,0,0,.7),transparent);color:#eee;font-size:.9rem}
+.photoview .vbar span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.photoview .btn{color:var(--ink)}
+.photoview .vnav{position:absolute;top:50%;transform:translateY(-50%);min-width:44px;opacity:.85}
+.photoview #viewPrev{left:calc(.6rem + env(safe-area-inset-left,0px))}
+.photoview #viewNext{right:calc(.6rem + env(safe-area-inset-right,0px))}
 .thumb{border:var(--b) solid var(--ink);overflow:hidden;background:var(--bg);position:relative}
 .thumb img{display:block;width:100%;aspect-ratio:2/1;object-fit:cover;background:#000}
 .thumb .meta{padding:.25rem .4rem;font-size:.78rem;font-variant-numeric:tabular-nums;display:flex;justify-content:space-between;align-items:center;gap:.25rem;border-top:2px solid var(--ink)}
@@ -318,6 +331,12 @@ body.manual .meters,body.manual .btn.lens{display:none}
 
 <div class="scrim" id="scrim"></div>
 
+<div class="photoview" id="photoView" hidden>
+  <img id="viewImg" alt="">
+  <div class="vbar"><span id="viewName"></span><button class="btn" id="viewClose" type="button" data-i18n="close"></button></div>
+  <button class="btn vnav" id="viewPrev" type="button" aria-label="◀">◀</button>
+  <button class="btn vnav" id="viewNext" type="button" aria-label="▶">▶</button>
+</div>
 <aside class="sheet" id="sheetPhotos">
   <div class="sheet-head"><h2 data-i18n="savedPhotos"></h2><button class="btn" data-close type="button" data-i18n="close"></button></div>
   <div class="sheet-body"><div class="grid" id="grid"></div></div>
@@ -463,13 +482,13 @@ body.manual .meters,body.manual .btn.lens{display:none}
 
 <div class="toast" id="toast" role="status"></div>
 
-<script src="mascot.js?v43"></script> <!-- ?vNN : à changer avec APP_VERSION, pour contourner le cache de GitHub Pages -->
-<script src="demo.js?v43"></script>
+<script src="mascot.js?v44"></script> <!-- ?vNN : à changer avec APP_VERSION, pour contourner le cache de GitHub Pages -->
+<script src="demo.js?v44"></script>
 <script>
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
-const APP_VERSION = 'v43 · 04/12'; // à incrémenter à chaque publication
+const APP_VERSION = 'v44 · 04/12'; // à incrémenter à chaque publication
 $('ver').textContent = APP_VERSION;
 
 /* ---------- Mascotte (dessin et animation dans mascot.js) ---------- */
@@ -534,7 +553,7 @@ const I18N = {
     errRatio:'Bases differ in size: check the marker IDs.', need3:'At least 3 markers are needed in total (on either base).', noMarkers:'No markers found. Keep the base empty and well lit.',
     partial: p => p.base + ': ' + p.n + '/4 markers.',
     calibSaved:'Calibration saved.', refocus:'Blurry: refocusing.', lockFail:'Focus lock failed, autofocus kept.',
-    lockOk:'Focus locked.', bgUpdated:'Background updated.', bgAuto:'Background re-measured automatically.', socleMoved:'Base moved: circles realigned.', lensT: p => 'Lens: ' + p.l, resetBg:'Reset background', focusStart:'Focusing on the base…', switching:'Switching lens…', needCalib:' Calibration needed.',
+    lockOk:'Focus locked.', bgUpdated:'Background updated.', bgAuto:'Background re-measured automatically.', socleMoved:'Base moved: circles realigned.', lensT: p => p.l, backCam: p => 'Camera ' + p.n + ' / ' + p.of, resetBg:'Reset background', focusStart:'Focusing on the base…', switching:'Switching lens…', needCalib:' Calibration needed.',
     shared: p => plural(p.n, 'photo', 'photos') + ' sent.', shareFail: p => 'Sharing failed: ' + p.e,
     shareNA:'Gallery sharing is not available here. Use the .zip.', zipNA:'The .zip module did not load (offline?).',
     zipReady: p => 'Archive ready: ' + p.f, exportFail: p => 'Export failed: ' + p.e, noFullscreen:'Full screen is not available here.',
@@ -741,16 +760,10 @@ async function listCameras(){
     // objectifs arrière en priorité pour le bouton « Objectif »
     const back = devs.filter(d => /back|rear|arri[eè]re|environment|t[eé]l[eé]|ultra|wide|grand/i.test(d.label) && !/front|avant|facetime/i.test(d.label));
     lenses = back.length >= 2 ? back : devs;
-    // chaque objectif, puis pour l'objectif courant les zooms qu'il accepte (×2, ×3, ×5)
+    // une entrée par caméra arrière du téléphone, sans zoom numérique (la caméra frontale n'est pas proposée)
     const curId = track && track.getSettings ? track.getSettings().deviceId : settings.deviceId;
-    const zc = track && track.getCapabilities ? track.getCapabilities().zoom : null;
-    const zooms = zc && zc.max >= 2 ? [2, 3, 5].filter(z => z <= zc.max) : [];
-    views = [];
-    (lenses.length ? lenses : [{ deviceId:curId, label:'' }]).forEach((d, i) => {
-      const label = d.label || t('camN', { n:i+1 });
-      views.push({ id:d.deviceId, z:1, label });
-      if (d.deviceId === curId) zooms.forEach(z => views.push({ id:d.deviceId, z, label:label + ' ×' + z }));
-    });
+    const backs = back.length ? back : (lenses.length ? lenses : [{ deviceId:curId, label:'' }]);
+    views = backs.map((d, i) => ({ id:d.deviceId, z:1, label:t('backCam', { n:i + 1, of:backs.length }) }));
     $('btnLens').hidden = views.length < 2;
     const sel = $('camSelect'); sel.innerHTML = '';
     const cur = track && track.getSettings ? track.getSettings().deviceId : '';
@@ -941,6 +954,10 @@ function drawOverlay(){
   if (!calib) return;
   const stroke = { empty:'#F8F2E4', settling:'#E0A526', focusing:'#E0A526', saving:'#E0A526', retry:'#D2452F', wait_removal: lastMsg && lastMsg.ok === false ? '#D2452F' : '#3A9A5B' }[state] || '#F8F2E4';
   circleKeys().forEach(k => drawZone(k, calib[k].h, stroke, k === 'lid'));
+  // cadre de la photo enregistrée (pointillés) : ce qui sera gardé autour des socles
+  try{ const r = cropRect(), x0 = Math.max(0, r.x), y0 = Math.max(0, r.y), x1 = Math.min(W, r.x + r.w), y1 = Math.min(H, r.y + r.h);
+    svg.appendChild(el('rect', { x:x0 + 2, y:y0 + 2, width:Math.max(0, x1 - x0 - 4), height:Math.max(0, y1 - y0 - 4), fill:'none', stroke:'#F8F2E4', 'stroke-opacity':.7,
+      'stroke-width':2, 'stroke-dasharray':'10 8', 'vector-effect':'non-scaling-stroke' })); }catch(e){}
 }
 
 /* Glisser-déposer des cercles (calibration manuelle) */
@@ -1650,6 +1667,25 @@ $('scrim').addEventListener('click', closeSheets);
 
 let thumbUrls = [];
 function revokeThumbs(){ thumbUrls.forEach(u => URL.revokeObjectURL(u)); thumbUrls = []; }
+// plein écran : la photo enregistrée telle quelle, ◀ ▶ (ou flèches, balayage) pour passer aux autres, Fermer ou Échap pour revenir
+let viewList = [], viewIdx = 0, viewUrl = null;
+function showView(){
+  const r = viewList[viewIdx]; if (!r) return;
+  if (viewUrl) URL.revokeObjectURL(viewUrl); viewUrl = URL.createObjectURL(r.blob);
+  $('viewImg').src = viewUrl; $('viewName').textContent = r.name + (r.w ? '  ·  ' + r.w + ' × ' + r.h + ' px' : '') + '  ·  ' + (viewIdx + 1) + ' / ' + viewList.length;
+  $('viewPrev').disabled = viewIdx === 0; $('viewNext').disabled = viewIdx === viewList.length - 1;
+}
+function openViewer(list, i){ viewList = list; viewIdx = Math.max(0, i); $('photoView').hidden = false; showView(); }
+function closeViewer(){ $('photoView').hidden = true; $('viewImg').removeAttribute('src'); if (viewUrl){ URL.revokeObjectURL(viewUrl); viewUrl = null; } }
+const viewStep = d => { const j = viewIdx + d; if (j >= 0 && j < viewList.length){ viewIdx = j; showView(); } };
+$('viewClose').addEventListener('click', closeViewer);
+$('viewPrev').addEventListener('click', () => viewStep(-1));
+$('viewNext').addEventListener('click', () => viewStep(1));
+document.addEventListener('keydown', e => { if ($('photoView').hidden) return;
+  if (e.key === 'Escape'){ e.stopPropagation(); closeViewer(); } else if (e.key === 'ArrowLeft') viewStep(-1); else if (e.key === 'ArrowRight') viewStep(1); }, true);
+let swX = null;
+$('photoView').addEventListener('touchstart', e => { swX = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive:true });
+$('photoView').addEventListener('touchend', e => { if (swX == null || (window.visualViewport && visualViewport.scale > 1.05)) return; const dx = e.changedTouches[0].clientX - swX; swX = null; if (Math.abs(dx) > 60) viewStep(dx < 0 ? 1 : -1); });
 async function renderGrid(){
   revokeThumbs();
   const g = $('grid'); g.innerHTML = '';
@@ -1660,6 +1696,7 @@ async function renderGrid(){
     const u = URL.createObjectURL(r.blob); thumbUrls.push(u);
     const d = document.createElement('div'); d.className = 'thumb';
     const img = document.createElement('img'); img.src = u; img.alt = r.name; img.loading = 'lazy';
+    img.addEventListener('click', () => openViewer(all, all.indexOf(r)));
     const m = document.createElement('div'); m.className = 'meta';
     const s = document.createElement('span'); s.textContent = r.name.replace('.jpg', '').replace('_', ' ');
     m.appendChild(s);
@@ -1933,7 +1970,7 @@ $('camSelect').addEventListener('change', e => useCamera(e.target.value));
 $('btnLens').addEventListener('click', () => {
   if (views.length < 2) return;
   const cur = track && track.getSettings ? track.getSettings().deviceId : settings.deviceId;
-  const i = views.findIndex(v => v.id === cur && v.z === curZoom), next = views[(i + 1) % views.length];
+  const i = views.findIndex(v => v.id === cur), next = views[(i + 1) % views.length];
   useCamera(next.id, next.label, next.z);
 });
 $('btnRef').addEventListener('click', async () => { if (mode !== 'run') return; closeSheets(); await takeReference(); toEmpty(); toast(t('bgUpdated')); });
