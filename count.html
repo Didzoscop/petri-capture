@@ -426,8 +426,10 @@ dialog.pix .row{display:flex;justify-content:flex-end;margin-top:1rem;padding:0 
 (() => {
 'use strict';
 const $ = id => document.getElementById(id);
-const VERSION = 'v33 · 13/11';
+const VERSION = 'v34 · 08/12';
 const SAVE_FILE = 'petri-comptage.json';
+// copies renommées par un téléchargement : « petri-comptage (1).json », « petri-comptage-2.json »…
+const SAVE_RE = /^petri-comptage(?:\s*\(\d+\)|[-_ ]\d+)?\.json$/i;
 const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
 const canWriteFolder = typeof window.showDirectoryPicker === 'function'; // Chrome, Edge : lecture et écriture dans le dossier
 const store = {
@@ -461,7 +463,7 @@ const I18N = {
     graphTip: p => p.g + ': mean ' + p.m + ' CFU/sample (SD ' + p.sd + ', ' + p.n + ' sample' + (p.n > 1 ? 's' : '') + ')',
     noImages:'No images found in this folder.', savedFolder:'Saved in the folder', savedLocal:'Saved in the browser',
     saveErr:'Save failed', csvDone: p => 'Table saved: ' + p.f,
-    loaded: p => p.n + ' images, save restored.', found: p => p.n + ' images found.', permDenied:'Folder access denied.',
+    loaded: p => p.n + ' images, save restored.', found: p => p.n + ' images found.', permDenied:'Folder access denied.', openErr: p => 'Could not open the folder: ' + p.e,
     csvHere:'In the image folder', csvElse:'Choose another location…', settings:'Settings', close:'Close',
     exportBtn:'Export', mCsv:'Table (.csv)', hideMarks:'Hide the colony circles (until you change image)', adjTitle:'Image display', adjReset:'Reset', adjBright:'Brightness', adjContrast:'Contrast', adjSat:'Saturation', adjGray:'Black & white', adjInvert:'Invert colours', adjAll:'Apply to all images', adjResetAll:'Reset all images', adjAllQ:'Apply these display settings to all images?', adjAllD: p => 'All ' + p.n + ' images of the folder will be shown with these settings (replacing their own). Only the display changes: the image files are never modified.', adjResetAllQ:'Reset the display of all images?', adjResetAllD:'Every image goes back to its original look. The image files are never modified.', adjOwn:'This image only · original file unchanged', adjShared:'Same as all images · original file unchanged', clearMarks:'Clear all colonies on this image', cleared:'Colonies cleared on this image. ↶ to undo.', hideIgn:'Hide ignored images', mXlsx:'Excel (.xlsx)', xlsxNoLib:'The Excel module could not load (offline?).', mPdf:'Report (.pdf)', newGroup:'New group',
     expName:'Experiment name', expDesc:'Short description', required:'required', optional:'optional', cancel:'Cancel', create:'Create report',
@@ -619,29 +621,62 @@ async function chooseFolder(){
       const opts = { id:'petri-count', mode:'readwrite' }; if (dir) opts.startIn = dir; // s'ouvre dans le dossier en cours
       const h = await window.showDirectoryPicker(opts); await openDir(h); saveHandle(h);
     }
-    catch(e){ if (e && e.name !== 'AbortError') toast(t('permDenied')); }
+    catch(e){ openFailed(e); }
   } else $('dirInput').click();
 }
 $('btnFolder').addEventListener('click', chooseFolder);
 $('folderName').addEventListener('click', chooseFolder); // une page web ne peut pas ouvrir le Finder/l'Explorateur : on rouvre le sélecteur dans ce dossier
 $('btnFolder2').addEventListener('click', chooseFolder);
-async function openDir(h){
-  const list = []; let saved = null;
+function openFailed(e){
+  if (!e || e.name === 'AbortError') return;
+  console.error(e);
+  toast(e.name === 'NotAllowedError' || e.name === 'SecurityError' ? t('permDenied') : t('openErr', { e:e.message || e }));
+}
+// Le dossier qui contient les images : celui choisi, ou un sous-dossier. Un dossier téléchargé depuis un cloud
+// (.zip décompressé) donne souvent « Dossier/Dossier/images » ; les fichiers cachés de macOS (__MACOSX, ._*) sont ignorés.
+const junk = n => n.startsWith('.') || n === '__MACOSX';
+async function scanDir(h, depth){
+  const imgs = [], saves = [], subs = [];
   for await (const [name, entry] of h.entries()){
-    if (entry.kind !== 'file') continue;
-    if (IMG_RE.test(name)) list.push({ name, handle:entry });
-    else if (name === SAVE_FILE){ try{ saved = JSON.parse(await (await entry.getFile()).text()); }catch(e){} }
+    if (junk(name)) continue;
+    if (entry.kind === 'directory') subs.push(entry);
+    else if (IMG_RE.test(name)) imgs.push({ name, handle:entry });
+    else if (SAVE_RE.test(name)) saves.push(entry);
   }
-  dir = h; await load(h.name, list, saved);
+  if (imgs.length || depth >= 3) return { h, imgs, saves };
+  for (const sub of subs){ const r = await scanDir(sub, depth + 1); if (r.imgs.length) return r; }
+  return { h, imgs, saves };
+}
+// la sauvegarde : le fichier au nom exact d'abord, sinon la copie renommée la plus récente qui se lit
+async function pickSave(entries){
+  const list = [];
+  for (const e of entries){ try{ list.push(e.getFile ? await e.getFile() : e); }catch(err){} }
+  list.sort((a, b) => (b.name === SAVE_FILE) - (a.name === SAVE_FILE) || b.lastModified - a.lastModified);
+  for (const f of list){ try{ const j = JSON.parse(await f.text()); if (j && j.images) return j; }catch(err){} }
+  return null;
+}
+async function openDir(h){
+  const found = await scanDir(h, 0);
+  dir = found.h; await load(found.h.name, found.imgs, await pickSave(found.saves));
 }
 // navigateurs sans accès en écriture : on lit le dossier choisi, la sauvegarde reste dans le navigateur
 $('dirInput').addEventListener('change', async e => {
   const all = [...e.target.files]; if (!all.length) return;
-  const name = (all[0].webkitRelativePath || '').split('/')[0] || 'folder';
-  const top = all.filter(f => (f.webkitRelativePath || f.name).split('/').length <= 2); // fichiers du dossier lui-même
-  let saved = null; const sf = top.find(f => f.name === SAVE_FILE);
-  if (sf){ try{ saved = JSON.parse(await sf.text()); }catch(err){} }
-  dir = null; await load(name, top.filter(f => IMG_RE.test(f.name)).map(f => ({ name:f.name, file:f })), saved);
+  try{
+    // fichiers rangés par dossier ; on garde le dossier choisi s'il a des images, sinon le sous-dossier le moins profond qui en a
+    const groups = new Map();
+    all.forEach(f => {
+      const parts = (f.webkitRelativePath || f.name).split('/'), fn = parts.pop();
+      if (junk(fn) || parts.some(junk)) return;
+      const key = parts.join('/');
+      if (!groups.has(key)) groups.set(key, { imgs:[], saves:[] });
+      if (IMG_RE.test(fn)) groups.get(key).imgs.push({ name:fn, file:f }); else if (SAVE_RE.test(fn)) groups.get(key).saves.push(f);
+    });
+    const keys = [...groups.keys()].sort((a, b) => a.split('/').length - b.split('/').length || a.localeCompare(b));
+    const key = keys.find(k => groups.get(k).imgs.length) || keys[0] || '';
+    const g = groups.get(key) || { imgs:[], saves:[] };
+    dir = null; await load(key.split('/').pop() || 'folder', g.imgs, await pickSave(g.saves));
+  }catch(err){ openFailed(err); }
   e.target.value = '';
 });
 async function load(name, list, saved){
@@ -656,6 +691,8 @@ async function load(name, list, saved){
     if (!(await ask(t('restoreTitle'), t('restoreText', { s:SAVE_FILE, n }), t('restoreYes'), t('restoreNo')))){ try{ localStorage.removeItem(localKey()); }catch(e){} local = null; }
   }
   data = Object.assign(blank(), saved && saved.images ? saved : local && local.images ? local : {});
+  if (!data.images || typeof data.images !== 'object') data.images = {};
+  Object.values(data.images).forEach(r => { if (r && !Array.isArray(r.marks)) r.marks = []; });
   C[0] = { prefix:data.prefix || '', group:data.group || '', dilution:data.dilution || '', vol:data.vol || '100' };
   C[1] = Object.assign({ prefix:C[0].prefix, group:'', dilution:'', vol:C[0].vol }, data.carry2 || {}); plate = 0; adjusting = false;
   for (const k in hist) delete hist[k];
@@ -677,7 +714,7 @@ $('btnReopen').addEventListener('click', async () => {
   try{
     if ((await savedHandle.requestPermission({ mode:'readwrite' })) !== 'granted'){ toast(t('permDenied')); return; }
     await openDir(savedHandle); updateReopen();
-  }catch(e){ toast(t('permDenied')); }
+  }catch(e){ openFailed(e); }
 });
 if (canWriteFolder) loadHandle().then(h => { savedHandle = h; updateReopen(); });
 
